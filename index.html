@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI 캐치마인드 챌린지 (Hosted API)</title>
+    <script src="https://cdn.jsdelivr.net/npm/axios/dist/axios.min.js"></script>
+    <style>
+        body {
+            font-family: 'Pretendard', 'Malgun Gothic', sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            background-color: #f4f4f9;
+            margin: 0;
+            padding: 20px;
+        }
+        h1 { color: #333; }
+        .game-info {
+            display: flex;
+            justify-content: space-between;
+            width: 500px;
+            margin-bottom: 10px;
+            font-size: 1.2rem;
+            font-weight: bold;
+        }
+        .target-word { color: #d9534f; font-size: 1.5rem; }
+        .timer { color: #0275d8; }
+        .ai-guess {
+            width: 500px;
+            text-align: center;
+            margin-bottom: 10px;
+            font-size: 1rem;
+            color: #555;
+            min-height: 24px;
+        }
+        canvas {
+            border: 3px solid #333;
+            border-radius: 8px;
+            background-color: #ffffff;
+            cursor: crosshair;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+        }
+        .controls {
+            margin-top: 15px;
+            display: flex;
+            gap: 10px;
+        }
+        button {
+            padding: 10px 20px;
+            font-size: 1rem;
+            font-weight: bold;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            transition: 0.2s;
+        }
+        #startBtn { background-color: #5cb85c; color: white; }
+        #startBtn:disabled { background-color: #cccccc; cursor: not-allowed; }
+        #clearBtn { background-color: #f0ad4e; color: white; }
+        
+        #overlay {
+            display: none;
+            position: fixed;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.8);
+            color: white;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 1000;
+        }
+        #overlay h2 { font-size: 3rem; margin-bottom: 20px; }
+        #overlay button { background-color: #0275d8; color: white; font-size: 1.2rem; }
+    </style>
+</head>
+<body>
+
+    <h1>🎨 AI 스피드 캐치마인드</h1>
+    <div class="ai-guess" id="statusText">준비 완료! 게임 시작 버튼을 눌러주세요.</div>
+    
+    <div class="game-info">
+        <div>제시어: <span class="target-word" id="targetWord">준비</span> (<span id="wordProgress">0/2</span>)</div>
+        <div class="timer">남은 시간: <span id="timeDisplay">30</span>초</div>
+    </div>
+    
+    <div class="ai-guess">AI의 현재 추측: <b id="currentGuess">-</b></div>
+
+    <canvas id="drawCanvas" width="500" height="500"></canvas>
+
+    <div class="controls">
+        <button id="clearBtn">지우기</button>
+        <button id="startBtn">게임 시작</button>
+    </div>
+
+    <div id="overlay">
+        <h2 id="resultTitle">결과</h2>
+        <button onclick="location.reload()">다시 하기</button>
+    </div>
+
+    <script>
+        // ==========================================
+        // 1. API 통신 설정 (알려주신 정보로 세팅 완료)
+        // ==========================================
+        const API_KEY = "LjwmAM3pDWrt5ZHUSCqg";
+        const MODEL_ID = "ai-classification-project";
+        const VERSION = 1;
+        // Roboflow 서버 주소
+        const API_URL = `https://classify.roboflow.com/${MODEL_ID}/${VERSION}`;
+
+        const gameWords = ["Coil", "DNA"];
+        
+        // ==========================================
+        // 2. 게임 상태 변수
+        // ==========================================
+        let currentWordIndex = 0;
+        let timeLeft = 30;
+        let isGameRunning = false;
+        let timerInterval;
+        let inferInterval;
+
+        // ==========================================
+        // 3. 캔버스 설정
+        // ==========================================
+        const canvas = document.getElementById('drawCanvas');
+        const ctx = canvas.getContext('2d');
+        let isDrawing = false;
+
+        function initCanvas() {
+            ctx.fillStyle = "white";
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.lineWidth = 8;
+            ctx.lineCap = "round";
+            ctx.strokeStyle = "black";
+        }
+        initCanvas();
+
+        canvas.addEventListener('mousedown', (e) => {
+            isDrawing = true;
+            ctx.beginPath();
+            ctx.moveTo(e.offsetX, e.offsetY);
+        });
+        canvas.addEventListener('mousemove', (e) => {
+            if (isDrawing) {
+                ctx.lineTo(e.offsetX, e.offsetY);
+                ctx.stroke();
+            }
+        });
+        canvas.addEventListener('mouseup', () => isDrawing = false);
+        canvas.addEventListener('mouseout', () => isDrawing = false);
+
+        document.getElementById('clearBtn').addEventListener('click', initCanvas);
+
+        // ==========================================
+        // 4. 핵심! Roboflow 서버로 이미지 전송 및 판별
+        // ==========================================
+        async function performInference() {
+            if (!isGameRunning) return;
+            
+            // 캔버스의 그림을 텍스트(Base64) 데이터로 변환
+            const dataURL = canvas.toDataURL("image/jpeg", 0.8);
+            const base64Image = dataURL.replace(/^data:image\/(png|jpeg);base64,/, "");
+
+            try {
+                // axios를 통해 Roboflow 서버로 데이터 전송
+                const response = await axios({
+                    method: "POST",
+                    url: API_URL,
+                    params: {
+                        api_key: API_KEY
+                    },
+                    data: base64Image,
+                    headers: {
+                        "Content-Type": "application/x-www-form-urlencoded"
+                    }
+                });
+                
+                const result = response.data;
+                let topClass = "";
+                let topConfidence = 0;
+
+                // 서버에서 돌아온 결과값(JSON) 분석
+                if (result.predictions) {
+                    // 객체 형태일 경우 가장 확률이 높은 클래스 찾기
+                    for (const [className, data] of Object.entries(result.predictions)) {
+                        if (data.confidence > topConfidence) {
+                            topConfidence = data.confidence;
+                            topClass = className;
+                        }
+                    }
+                }
+
+                if (topClass) {
+                    const confPercent = (topConfidence * 100).toFixed(1);
+                    document.getElementById('currentGuess').innerText = `${topClass} (${confPercent}%)`;
+
+                    // 신뢰도 60% 이상일 때 정답 처리
+                    if (topClass === gameWords[currentWordIndex] && topConfidence > 0.6) {
+                        nextWord();
+                    }
+                }
+            } catch (error) {
+                console.error("서버 통신 에러:", error);
+            }
+        }
+
+        // ==========================================
+        // 5. 게임 진행 로직
+        // ==========================================
+        document.getElementById('startBtn').addEventListener('click', startGame);
+
+        function startGame() {
+            isGameRunning = true;
+            currentWordIndex = 0;
+            timeLeft = 30;
+            
+            document.getElementById('startBtn').disabled = true;
+            document.getElementById('startBtn').innerText = "진행 중...";
+            initCanvas();
+            updateGameUI();
+
+            timerInterval = setInterval(() => {
+                timeLeft--;
+                document.getElementById('timeDisplay').innerText = timeLeft;
+                if (timeLeft <= 0) {
+                    endGame(false);
+                }
+            }, 1000);
+
+            // 0.4초 간격으로 계속 서버로 그림을 보내서 물어봄
+            inferInterval = setInterval(performInference, 400);
+        }
+
+        function nextWord() {
+            currentWordIndex++;
+            initCanvas(); 
+            
+            if (currentWordIndex >= gameWords.length) {
+                endGame(true); 
+            } else {
+                updateGameUI();
+            }
+        }
+
+        function updateGameUI() {
+            document.getElementById('targetWord').innerText = gameWords[currentWordIndex];
+            document.getElementById('wordProgress').innerText = `${currentWordIndex + 1}/${gameWords.length}`;
+            document.getElementById('currentGuess').innerText = "-";
+        }
+
+        function endGame(isSuccess) {
+            isGameRunning = false;
+            clearInterval(timerInterval);
+            clearInterval(inferInterval);
+            
+            const overlay = document.getElementById('overlay');
+            const resultTitle = document.getElementById('resultTitle');
+            
+            if (isSuccess) {
+                resultTitle.innerText = `🎉성공!🎉\n${30 - timeLeft}초 만에 클리어!`;
+                resultTitle.style.color = "#5cb85c";
+            } else {
+                resultTitle.innerText = "😭시간 초과 실패😭";
+                resultTitle.style.color = "#d9534f";
+            }
+            overlay.style.display = "flex";
+            
+            document.getElementById('startBtn').disabled = false;
+            document.getElementById('startBtn').innerText = "게임 시작";
+        }
+    </script>
+</body>
+</html>
